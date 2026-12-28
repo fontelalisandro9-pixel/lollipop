@@ -1,1 +1,213 @@
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Crear el proyecto
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'FIN_ARCHIVO'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'ImagenAGDLvl'
+          include ':app'
+          FIN_ARCHIVO
+          mkdir -p .
+          cat > build.gradle <<'FIN_ARCHIVO'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          FIN_ARCHIVO
+          mkdir -p app
+          cat > app/build.gradle <<'FIN_ARCHIVO'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.imagengd.app'
+              compileSdk 34
+              defaultConfig { applicationId 'com.imagengd.app'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          FIN_ARCHIVO
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'FIN_ARCHIVO'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Imagen a GDLvl" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          FIN_ARCHIVO
+          mkdir -p app/src/main/java/com/imagengd/app
+          cat > app/src/main/java/com/imagengd/app/MainActivity.java <<'FIN_ARCHIVO'
+          package com.imagengd.app;
 
+          import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebView;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+              private ValueCallback<Uri[]> pending;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.addJavascriptInterface(this, "Android");
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (pending != null) pending.onReceiveValue(null);
+                          pending = cb;
+                          startActivityForResult(p.createIntent(), 1);
+                          return true;
+                      }
+                  });
+                  web.loadUrl("file:///android_asset/index.html");
+                  setContentView(web);
+              }
+
+              @Override
+              protected void onActivityResult(int request, int result, Intent data) {
+                  if (request == 1 && pending != null) {
+                      pending.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+                      pending = null;
+                  }
+              }
+
+              /** Guarda el nivel en la carpeta Descargas. */
+              @JavascriptInterface
+              public String save(String name, String text) {
+                  try {
+                      ContentValues v = new ContentValues();
+                      v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                      v.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                      v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                      Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                      try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                          out.write(text.getBytes(StandardCharsets.UTF_8));
+                      }
+                      return "Guardado en Descargas: " + name;
+                  } catch (Exception e) {
+                      return "No se pudo guardar: " + e.getMessage();
+                  }
+              }
+          }
+          FIN_ARCHIVO
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html <<'FIN_ARCHIVO'
+          <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Imagen a GDLvl</title>
+          <style>body{font-family:sans-serif;background:#111827;color:#eee;margin:0;padding:16px;max-width:560px}label{display:block;margin:12px 0 4px}input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #475569;background:#1f2937;color:#eee}button{width:100%;padding:14px;margin-top:16px;border:0;border-radius:10px;background:#22c55e;font-size:17px;font-weight:bold}button:disabled{opacity:.4}canvas{width:100%;margin-top:12px;image-rendering:pixelated}</style></head><body>
+          <h2>Imagen → .gdlvl</h2>
+          <label>Imagen</label><input type="file" id="file" accept="image/*">
+          <label>Nombre del nivel</label><input id="name" value="Mi imagen" maxlength="20">
+          <label>Ancho en píxeles (8-200)</label><input type="number" id="w" value="64" min="8" max="200">
+          <label>Cantidad de colores (2-999)</label><input type="number" id="n" value="64" min="2" max="999">
+          <label>Tamaño de cada píxel (unidades; 30 = un bloque)</label><input type="number" id="px" value="7.5" min="1" step="0.5">
+          <canvas id="cv" width="1" height="1"></canvas>
+          <p id="info"></p><button id="go" disabled>Crear .gdlvl</button>
+          <script>
+          const BASE="H4sIAAAAAAAAA42TXY-qMBCG_4rxetUOUCgJywbwC9FVFITdG6OiiCh-gAr8-lUEs8u5OTSkfd5JmbczVPiI97vKdXUOvUPwXoU6qn6IwnHnhdFfteJu7_xepe5rUXC8ZSQKvugrLU1o-KLgiYzQ8DKJyoRQNINgvl85FRqERphFmDzSZUJVKh7W0pO4qwykuNVJ1dQK0GSAk4Or90xJAX3UW9hxquiq7kR9jVr1DbSGzXXSM6yN__0193W5rZkxax_lhe6PEyOZeLo_6wWBu-mhPvq8GbUx3Eat1XRzQ0RPV4eZdIR5Ymxn6UxuyifVNd0tP_Qx6bbWw0XH5rzmnrY3sUxdB8M5qJOdSnsL06hx6eh0ug5b9lW7aVSY-ttB38G18VTffDrKLpoc1pemZdnasm04ytx2tZ4RRdNh1G_vz3KwZjmdWcxkt8ae45r1HS6lY3fA48u1Ox9MDyqoTgRbva9YUrh3SeDuOx24aS5N5Mvha-HxkmkzQZL60k2SipoCgryq6O2_xmsjne2LKo1n1yDvI1X0kaBcAYoUGmA2zwZvNAuvrwJ5TjQm_K9k8Bj4jctmjicMxdCI-u0CF0kwFDnUp5OzCATVOXK3eX7qVK5jvs4DS146neuoTniEgXoFcHGA17-pPu07D0BF3XIvUGKqxHSJmRLjErMl5kpMSsyX_fxjsOwQyhbhr8eG83izq9rIrrT4A_VOfC7vAwAA";
+          const $=id=>document.getElementById(id);
+          const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+          const b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_')};
+          const pipe=async(u,t)=>new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(t)).arrayBuffer());
+          const gunzip=async s=>new TextDecoder().decode(await pipe(unb64(s),new DecompressionStream('gzip')));
+          const gzip=async s=>b64(await pipe(new TextEncoder().encode(s),new CompressionStream('gzip')));
+          let img=null,data=null;
+
+          function quantize(pix,n){ // median cut
+            let boxes=[pix];
+            while(boxes.length<n){
+              let best=-1,ch=0,score=0;
+              boxes.forEach((b,i)=>{for(let c=0;c<3;c++){let lo=255,hi=0;for(const p of b){if(p.c[c]<lo)lo=p.c[c];if(p.c[c]>hi)hi=p.c[c]}
+                const s=(hi-lo)*Math.sqrt(b.length);if(s>score){score=s;best=i;ch=c}}});
+              if(best<0)break;
+              const b=boxes[best].sort((a,z)=>a.c[ch]-z.c[ch]);
+              let m=b.length>>1;const v=b[m].c[ch];
+              while(m>0&&b[m-1].c[ch]===v)m--;
+              if(m===0){m=b.length>>1;while(b[m].c[ch]===v)m++}
+              boxes.splice(best,1,b.slice(0,m),b.slice(m));
+            }
+            return boxes.map((b,i)=>{const s=[0,0,0];for(const p of b){p.k=i;for(let c=0;c<3;c++)s[c]+=p.c[c]}return s.map(v=>Math.round(v/b.length))});
+          }
+          function process(){
+            if(!img)return;
+            const w=Math.max(8,Math.min(200,+$('w').value|0||64));
+            const h=Math.max(1,Math.round(img.height*w/img.width));
+            if(h>400){$('info').textContent='La imagen es demasiado alta: bajá el ancho.';$('go').disabled=true;return}
+            const cv=$('cv');cv.width=w;cv.height=h;const g=cv.getContext('2d');g.drawImage(img,0,0,w,h);
+            const id=g.getImageData(0,0,w,h),pix=[],grid=new Int32Array(w*h).fill(-1);
+            for(let i=0;i<w*h;i++)if(id.data[i*4+3]>=128)pix.push({i,c:[id.data[i*4],id.data[i*4+1],id.data[i*4+2]]});
+            const n=Math.max(2,Math.min(999,+$('n').value|0||64));
+            const pal=pix.length?quantize(pix.slice(),n):[];
+            id.data.fill(0);
+            for(const p of pix){grid[p.i]=p.k;id.data.set([...pal[p.k],255],p.i*4)}
+            g.putImageData(id,0,0);
+            const rects=[];const used=new Uint8Array(w*h);
+            for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+              const i=y*w+x,k=grid[i];if(k<0||used[i])continue;
+              let rw=1;while(x+rw<w&&!used[i+rw]&&grid[i+rw]===k)rw++;
+              let rh=1;outer:while(y+rh<h){for(let a=0;a<rw;a++){const j=(y+rh)*w+x+a;if(used[j]||grid[j]!==k)break outer}rh++}
+              for(let b=0;b<rh;b++)used.fill(1,(y+b)*w+x,(y+b)*w+x+rw);
+              rects.push([x,y,rw,rh,k]);
+            }
+            data={w,h,pal,rects};
+            $('info').textContent=`${w}×${h} px · ${pal.length} colores · ${rects.length} objetos`+(rects.length>20000?' (puede ir lento en el juego)':'');
+            $('go').disabled=!rects.length;
+          }
+          async function build(name,px){
+            const xml=await gunzip(BASE);
+            let level=await gunzip(xml.match(/<k>k4<\/k><s>(.*?)<\/s>/)[1]);
+            const colors=data.pal.map((c,i)=>`1_${c[0]}_2_${c[1]}_3_${c[2]}_11_255_12_255_13_255_4_-1_6_${i+1}_7_1_15_1_18_0_8_1|`).join('');
+            level=level.replace(/(kS38,[^,]*)/,'$1'+colors);
+            const s=px/30,r=v=>+v.toFixed(4);
+            // objeto 211: cuadrado liso; 121 = sin colisión
+            level+=data.rects.map(([x,y,w,h,k])=>`1,211,2,${r(150+(x+w/2)*px)},3,${r((data.h-y-h/2)*px)},21,${k+1},128,${r(w*s)},129,${r(h*s)},121,1;`).join('');
+            const k4=await gzip(level);
+            const out=xml.replace(/<k>k4<\/k><s>.*?<\/s>/,()=>`<k>k4</k><s>${k4}</s><k>k48</k><i>${data.rects.length}</i>`)
+              .replace(/<k>k2<\/k><s>.*?<\/s>/,()=>`<k>k2</k><s>${name}</s>`);
+            return gzip(out);
+          }
+          $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const i=new Image();i.onload=()=>{img=i;process()};i.onerror=()=>$('info').textContent='No pude abrir esa imagen.';i.src=URL.createObjectURL(f)};
+          $('w').onchange=$('n').onchange=process;
+          $('go').onclick=async()=>{
+            const name=$('name').value.replace(/[^A-Za-z0-9 ]/g,'').trim()||'Mi imagen';
+            const px=Math.max(1,+$('px').value||7.5);
+            process();if(!data||!data.rects.length)return;
+            try{
+              const text=await build(name,px),file=name+'.gdlvl';
+              if(window.Android){$('info').textContent=Android.save(file,text)}
+              else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=file;a.click();$('info').textContent='Descargado: '+file}
+            }catch(e){$('info').textContent='Error: '+e.message}
+          };
+          </script></body></html>
+          FIN_ARCHIVO
+      - name: Compilar
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImagenAGDLvl-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
